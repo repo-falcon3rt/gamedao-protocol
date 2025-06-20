@@ -654,7 +654,7 @@ export interface IFlow extends BaseContract {
   contribute: TypedContractMethod<
     [campaignId: BytesLike, amount: BigNumberish, metadata: string],
     [void],
-    "nonpayable"
+    "payable"
   >;
 
   createCampaign: TypedContractMethod<
@@ -819,7 +819,7 @@ export interface IFlow extends BaseContract {
   ): TypedContractMethod<
     [campaignId: BytesLike, amount: BigNumberish, metadata: string],
     [void],
-    "nonpayable"
+    "payable"
   >;
   getFunction(
     nameOrSignature: "createCampaign"
