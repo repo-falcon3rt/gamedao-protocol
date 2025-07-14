@@ -3,265 +3,115 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
-import "../interfaces/IGameToken.sol";
+import "@openzeppelin/contracts/security/Pausable.sol";
 
 /**
  * @title MockGameToken
- * @dev Mock implementation of the GAME token for testing
+ * @dev Clean, standard ERC20 token for testing (no staking functionality)
  * @author GameDAO AG
  */
-contract MockGameToken is ERC20, AccessControl, IGameToken {
-    bytes32 public constant SLASHER_ROLE = keccak256("SLASHER_ROLE");
+contract MockGameToken is ERC20, AccessControl, Pausable {
+    bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
 
-    // Staking data
-    mapping(address => mapping(bytes32 => uint256)) private _stakes;
-    mapping(address => uint256) private _totalStaked;
-    mapping(bytes32 => uint256) private _totalStakedForPurpose;
-    mapping(bytes32 => uint256) private _unstakingDelays;
+    // Token constants
+    uint256 public constant INITIAL_SUPPLY = 1000000 * 10**18; // 1M tokens
+    uint256 public constant MAX_SUPPLY = 100000000 * 10**18; // 100M tokens max
 
-    // Track staking timestamps for unstaking delays
-    mapping(address => mapping(bytes32 => uint256)) private _stakeTimestamps;
+    // Events
+    event TokensMinted(address indexed to, uint256 amount, uint256 timestamp);
+    event TokensBurned(address indexed from, uint256 amount, uint256 timestamp);
 
     constructor() ERC20("GameDAO Token", "GAME") {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(ADMIN_ROLE, msg.sender);
+        _grantRole(MINTER_ROLE, msg.sender);
 
-        // Mint initial supply (1M tokens)
-        _mint(msg.sender, 1000000 * 10**18);
+        // Mint initial supply to deployer
+        _mint(msg.sender, INITIAL_SUPPLY);
     }
 
     /**
-     * @dev Stake tokens for a specific purpose
+     * @dev Mint tokens to specified address
+     * @param to Address to mint tokens to
+     * @param amount Amount of tokens to mint
      */
-    function stake(bytes32 purpose, uint256 amount) external override {
-        require(balanceOf(msg.sender) >= amount, "Insufficient balance");
+    function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) whenNotPaused {
+        require(to != address(0), "Cannot mint to zero address");
         require(amount > 0, "Amount must be greater than 0");
+        require(totalSupply() + amount <= MAX_SUPPLY, "Would exceed max supply");
 
-        // Transfer tokens to this contract
-        _transfer(msg.sender, address(this), amount);
-
-        // Update staking records
-        _stakes[msg.sender][purpose] += amount;
-        _totalStaked[msg.sender] += amount;
-        _totalStakedForPurpose[purpose] += amount;
-        _stakeTimestamps[msg.sender][purpose] = block.timestamp;
-
-        emit Staked(msg.sender, purpose, amount, block.timestamp);
-    }
-
-    /**
-     * @dev Stake tokens for a specific purpose on behalf of another user
-     */
-    function stakeFor(address user, bytes32 purpose, uint256 amount) external override {
-        require(user != address(0), "Invalid user address");
-        require(amount > 0, "Amount must be greater than 0");
-
-        // Transfer tokens from user to this contract (requires approval)
-        _transfer(user, address(this), amount);
-
-        // Update staking records for the user
-        _stakes[user][purpose] += amount;
-        _totalStaked[user] += amount;
-        _totalStakedForPurpose[purpose] += amount;
-        _stakeTimestamps[user][purpose] = block.timestamp;
-
-        emit Staked(user, purpose, amount, block.timestamp);
-    }
-
-    /**
-     * @dev Unstake tokens from a specific purpose
-     */
-    function unstake(bytes32 purpose, uint256 amount) external override {
-        require(_stakes[msg.sender][purpose] >= amount, "Insufficient stake");
-        require(amount > 0, "Amount must be greater than 0");
-
-        // Check unstaking delay
-        uint256 delay = _unstakingDelays[purpose];
-        if (delay > 0) {
-            require(
-                block.timestamp >= _stakeTimestamps[msg.sender][purpose] + delay,
-                "Unstaking delay not met"
-            );
-        }
-
-        // Update staking records
-        _stakes[msg.sender][purpose] -= amount;
-        _totalStaked[msg.sender] -= amount;
-        _totalStakedForPurpose[purpose] -= amount;
-
-        // Transfer tokens back to user
-        _transfer(address(this), msg.sender, amount);
-
-        emit Unstaked(msg.sender, purpose, amount, block.timestamp);
-    }
-
-    /**
-     * @dev Unstake all tokens from a specific purpose
-     */
-    function unstakeAll(bytes32 purpose) external override {
-        uint256 amount = _stakes[msg.sender][purpose];
-        require(amount > 0, "No stake to unstake");
-
-        // Check unstaking delay
-        uint256 delay = _unstakingDelays[purpose];
-        if (delay > 0) {
-            require(
-                block.timestamp >= _stakeTimestamps[msg.sender][purpose] + delay,
-                "Unstaking delay not met"
-            );
-        }
-
-        // Update staking records
-        _stakes[msg.sender][purpose] = 0;
-        _totalStaked[msg.sender] -= amount;
-        _totalStakedForPurpose[purpose] -= amount;
-
-        // Transfer tokens back to user
-        _transfer(address(this), msg.sender, amount);
-
-        emit Unstaked(msg.sender, purpose, amount, block.timestamp);
-    }
-
-    /**
-     * @dev Slash staked tokens (only slashers)
-     */
-    function slash(
-        address user,
-        bytes32 purpose,
-        uint256 amount,
-        string memory reason
-    ) external override onlyRole(SLASHER_ROLE) {
-        require(_stakes[user][purpose] >= amount, "Insufficient stake to slash");
-        require(amount > 0, "Amount must be greater than 0");
-
-        // Update staking records
-        _stakes[user][purpose] -= amount;
-        _totalStaked[user] -= amount;
-        _totalStakedForPurpose[purpose] -= amount;
-
-        // Burn the slashed tokens
-        _burn(address(this), amount);
-
-        emit StakeSlashed(user, purpose, amount, msg.sender, reason, block.timestamp);
-    }
-
-    /**
-     * @dev Get staked amount for a user and purpose
-     */
-    function getStakedAmount(address user, bytes32 purpose)
-        external
-        view
-        override
-        returns (uint256)
-    {
-        return _stakes[user][purpose];
-    }
-
-    /**
-     * @dev Get total staked amount for a user
-     */
-    function getTotalStaked(address user) external view override returns (uint256) {
-        return _totalStaked[user];
-    }
-
-    /**
-     * @dev Get total staked amount for a specific purpose
-     */
-    function getTotalStakedForPurpose(bytes32 purpose)
-        external
-        view
-        override
-        returns (uint256)
-    {
-        return _totalStakedForPurpose[purpose];
-    }
-
-    /**
-     * @dev Get available balance (total balance - staked)
-     */
-    function getAvailableBalance(address user) external view override returns (uint256) {
-        uint256 balance = balanceOf(user);
-        uint256 staked = _totalStaked[user];
-        return balance > staked ? balance - staked : 0;
-    }
-
-    /**
-     * @dev Check if user can unstake a specific amount
-     */
-    function canUnstake(
-        address user,
-        bytes32 purpose,
-        uint256 amount
-    ) external view override returns (bool) {
-        if (_stakes[user][purpose] < amount) return false;
-
-        uint256 delay = _unstakingDelays[purpose];
-        if (delay > 0) {
-            return block.timestamp >= _stakeTimestamps[user][purpose] + delay;
-        }
-
-        return true;
-    }
-
-    /**
-     * @dev Check if address is a slasher
-     */
-    function isSlasher(address account) external view override returns (bool) {
-        return hasRole(SLASHER_ROLE, account);
-    }
-
-    /**
-     * @dev Add slasher role
-     */
-    function addSlasher(address slasher) external override onlyRole(ADMIN_ROLE) {
-        _grantRole(SLASHER_ROLE, slasher);
-    }
-
-    /**
-     * @dev Remove slasher role
-     */
-    function removeSlasher(address slasher) external override onlyRole(ADMIN_ROLE) {
-        _revokeRole(SLASHER_ROLE, slasher);
-    }
-
-    /**
-     * @dev Set unstaking delay for a purpose
-     */
-    function setUnstakingDelay(bytes32 purpose, uint256 delay)
-        external
-        override
-        onlyRole(ADMIN_ROLE)
-    {
-        _unstakingDelays[purpose] = delay;
-    }
-
-    /**
-     * @dev Get unstaking delay for a purpose
-     */
-    function getUnstakingDelay(bytes32 purpose) external view override returns (uint256) {
-        return _unstakingDelays[purpose];
-    }
-
-    /**
-     * @dev Mint tokens (for testing purposes)
-     */
-    function mint(address to, uint256 amount) external onlyRole(ADMIN_ROLE) {
         _mint(to, amount);
+        emit TokensMinted(to, amount, block.timestamp);
     }
 
-            /**
-     * @dev Override transfer to prevent transferring staked tokens
+    /**
+     * @dev Burn tokens from caller's balance
+     * @param amount Amount of tokens to burn
      */
-    function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
-        super._beforeTokenTransfer(from, to, amount);
+    function burn(uint256 amount) external whenNotPaused {
+        require(amount > 0, "Amount must be greater than 0");
+        require(balanceOf(msg.sender) >= amount, "Insufficient balance");
 
-        // Allow transfers to this contract (for staking) and from this contract (for unstaking)
-        // Also allow transfers to external staking contracts
-        if (from != address(0) && from != address(this) && to != address(this)) {
-            // Check if user has enough available balance for regular transfers
-            uint256 availableBalance = balanceOf(from) - _totalStaked[from];
-            require(availableBalance >= amount, "Cannot transfer staked tokens");
-        }
+        _burn(msg.sender, amount);
+        emit TokensBurned(msg.sender, amount, block.timestamp);
+    }
+
+    /**
+     * @dev Burn tokens from specified address (requires approval)
+     * @param from Address to burn tokens from
+     * @param amount Amount of tokens to burn
+     */
+    function burnFrom(address from, uint256 amount) external whenNotPaused {
+        require(amount > 0, "Amount must be greater than 0");
+        require(balanceOf(from) >= amount, "Insufficient balance");
+
+        uint256 currentAllowance = allowance(from, msg.sender);
+        require(currentAllowance >= amount, "Insufficient allowance");
+
+        _approve(from, msg.sender, currentAllowance - amount);
+        _burn(from, amount);
+        emit TokensBurned(from, amount, block.timestamp);
+    }
+
+    /**
+     * @dev Pause the contract (only admin)
+     */
+    function pause() external onlyRole(ADMIN_ROLE) {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause the contract (only admin)
+     */
+    function unpause() external onlyRole(ADMIN_ROLE) {
+        _unpause();
+    }
+
+    /**
+     * @dev Add minter role to address
+     * @param minter Address to grant minter role
+     */
+    function addMinter(address minter) external onlyRole(ADMIN_ROLE) {
+        _grantRole(MINTER_ROLE, minter);
+    }
+
+    /**
+     * @dev Remove minter role from address
+     * @param minter Address to revoke minter role
+     */
+    function removeMinter(address minter) external onlyRole(ADMIN_ROLE) {
+        _revokeRole(MINTER_ROLE, minter);
+    }
+
+    /**
+     * @dev Override transfer to respect pause state
+     */
+    function _beforeTokenTransfer(
+        address from,
+        address to,
+        uint256 amount
+    ) internal override whenNotPaused {
+        super._beforeTokenTransfer(from, to, amount);
     }
 }
